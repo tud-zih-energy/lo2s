@@ -20,10 +20,11 @@ public:
     {
     }
 
-    void insert_process(Process parent, Process process, std::string proc_name,
-                        bool spawn) override;
+    void insert_process(std::optional<Process> parent, Process process,
+                        std::optional<std::string> proc_name, bool spawn) override;
 
-    void insert_thread(Process process, Thread thread, std::string name, bool spawn) override;
+    void insert_thread(std::optional<Process> process, Thread thread,
+                       std::optional<std::string> name, bool spawn) override;
 
     void exit_thread(Thread thread) override;
 

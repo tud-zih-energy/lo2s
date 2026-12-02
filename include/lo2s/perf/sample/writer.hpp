@@ -8,7 +8,6 @@
 #include <lo2s/perf/sample/reader.hpp>
 #include <lo2s/perf/time/converter.hpp>
 #include <lo2s/perf/types.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/trace/fwd.hpp>
 #include <lo2s/types/process.hpp>
 
@@ -38,11 +37,11 @@ public:
     bool handle(const Reader::RecordSwitchCpuWideType* context_switch);
     bool handle(const Reader::RecordSwitchType* context_switch);
 
-    void emplace_resolvers(Resolvers& resolvers);
     void end();
 
 private:
     static constexpr int CCTX_LEVEL_PROCESS = 1;
+    static constexpr int CCTX_LEVEL_THREAD = 2;
 
     void update_calling_context(Process process, Thread thread, otf2::chrono::time_point tp,
                                 bool switch_out);

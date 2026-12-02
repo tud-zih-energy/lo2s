@@ -202,7 +202,6 @@ set(SOURCE_FILES
 
     src/process_controller.cpp
 
-    src/resolvers.cpp
     src/resolvers/kallsyms.cpp
     src/resolvers/perf_map.cpp
 
@@ -226,8 +225,7 @@ set(SOURCE_FILES
     src/perf/syscall/writer.cpp
 
     src/trace/handle.cpp
-    src/resolvers.cpp
-    src/resolvers/kallsyms.cpp
+    src/trace/thread_handle.cpp
 
     src/time/time.cpp
 
@@ -257,7 +255,6 @@ set(SOURCE_FILES
 
     src/main.cpp src/monitor/process_monitor.cpp
     src/topology.cpp src/dwarf_resolve.cpp
-    src/function_resolver.cpp
     src/util.cpp
     src/perf/util.cpp
     src/syscalls.cpp

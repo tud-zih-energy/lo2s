@@ -11,7 +11,6 @@
 #include <lo2s/perf/sample/reader.hpp>
 #include <lo2s/perf/time/converter.hpp>
 #include <lo2s/perf/types.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/summary.hpp>
 #include <lo2s/time/time.hpp>
 #include <lo2s/trace/reg_keys.hpp>
@@ -19,6 +18,7 @@
 #include <lo2s/types/cpu.hpp>
 #include <lo2s/types/process.hpp>
 #include <lo2s/types/thread.hpp>
+#include <lo2s/util.hpp>
 
 #include <otf2xx/chrono/time_point.hpp>
 #include <otf2xx/event/thread_begin.hpp>
@@ -26,8 +26,8 @@
 #include <otf2xx/exception.hpp>
 
 #include <exception>
-#include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 
@@ -65,34 +65,6 @@ Writer::~Writer()
         Log::error() << "Could not write final sample leave, your trace might be broken!";
     }
     local_cctx_tree_.finalize();
-}
-
-void Writer::emplace_resolvers(Resolvers& resolvers)
-{
-
-    for (auto& mmap_event : cached_mmap_events_)
-    {
-        try
-        {
-            Mapping const m(Address(mmap_event.get()->addr),
-                            Address(mmap_event.get()->addr + mmap_event.get()->len),
-                            Address(mmap_event.get()->pgoff));
-            Process p(mmap_event.get()->pid);
-
-            const auto fr = function_resolver_for(mmap_event.get()->filename);
-
-            resolvers.function_resolvers.emplace(p, p);
-            if (fr != nullptr)
-            {
-                resolvers.function_resolvers.at(p).emplace(m, fr);
-            }
-        }
-        catch (std::exception& e)
-        {
-            Log::error() << "Could not emplace resolvers for " << mmap_event.get()->filename << ": "
-                         << e.what();
-        }
-    }
 }
 
 bool Writer::handle(const Reader::RecordSampleType* sample)
@@ -192,12 +164,7 @@ void Writer::update_calling_context(Process process, Thread thread, otf2::chrono
         if (first_event_ && std::holds_alternative<Thread>(scope_))
         {
             local_cctx_tree_.writer() << otf2::event::thread_begin(
-                tp,
-                trace_
-                    .process_handle(Process::no_parent(),
-                                    ThreadGroup::instance().get_process(thread), std::nullopt)
-                    .comm(),
-                -1);
+                tp, trace_.thread_registry().emplace(thread, process).comm(), -1);
             first_event_ = false;
         }
 
@@ -213,15 +180,7 @@ bool Writer::handle(const Reader::RecordCommType* comm)
     Log::debug() << "Thread " << comm->tid << " in process " << comm->pid << " changed name to \""
                  << new_command << "\"";
 
-    // only update name of process if the main thread changes its name
-    if (comm->pid == comm->tid)
-    {
-        trace_.process_handle(Process::no_parent(), Process(comm->pid), new_command);
-    }
-    else
-    {
-        trace_.thread_handle(Process(comm->pid), Thread(comm->tid), new_command);
-    }
+    trace_.thread_registry().emplace(Thread(comm->tid), Process(comm->pid), new_command);
     summary().register_process(Process(comm->pid));
 
     return false;
@@ -229,6 +188,31 @@ bool Writer::handle(const Reader::RecordCommType* comm)
 
 void Writer::end()
 {
+    for (auto& mmap_event : cached_mmap_events_)
+    {
+        try
+        {
+            Mapping const m(Address(mmap_event.get()->addr),
+                            Address(mmap_event.get()->addr + mmap_event.get()->len),
+                            Address(mmap_event.get()->pgoff));
+            Process p(mmap_event.get()->pid);
+
+            auto& fr = trace_.thread_registry().emplace(p.as_thread(), p).get_function_resolver();
+            if (fr.has_value())
+            {
+                fr->emplace(m, mmap_event.get()->filename);
+            }
+            else
+            {
+                throw std::runtime_error("No function resolver found for process. This is a bug!");
+            }
+        }
+        catch (std::exception& e)
+        {
+            Log::error() << "Could not emplace resolvers for " << mmap_event.get()->filename << ": "
+                         << e.what();
+        }
+    }
     if (std::holds_alternative<Thread>(scope_))
     {
         adjust_timepoints(lo2s::time::now());
@@ -243,12 +227,7 @@ void Writer::end()
             // the required check has occured in handle() above.
             local_cctx_tree_.writer() << otf2::event::thread_begin(
                 first_time_point_,
-                trace_
-                    .process_handle(Process::no_parent(),
-                                    ThreadGroup::instance().get_process(std::get<Thread>(scope_)),
-                                    std::nullopt)
-                    .comm(),
-                -1);
+                trace_.thread_registry().emplace(std::get<Thread>(scope_)).comm(), -1);
         }
 
         // At this point, transitivity and monotonicity (of lo2s::time::now())
@@ -256,12 +235,7 @@ void Writer::end()
         // on this scope span a non-negative amount of time between the
         // thread_begin and thread_end event.
         local_cctx_tree_.writer() << otf2::event::thread_end(
-            last_time_point_,
-            trace_
-                .process_handle(Process::no_parent(),
-                                ThreadGroup::instance().get_process(std::get<Thread>(scope_)),
-                                std::nullopt)
-                .comm(),
+            last_time_point_, trace_.thread_registry().emplace(std::get<Thread>(scope_)).comm(),
             -1);
     }
 }

@@ -48,7 +48,13 @@ public:
         return !entries_.empty();
     }
 
+    std::string name() override
+    {
+        return name_;
+    }
+
 private:
+    std::string name_;
     std::map<Range, LineInfo> entries_;
     Address start_ = Address::max();
     Address end_ = Address::max();

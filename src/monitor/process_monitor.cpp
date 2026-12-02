@@ -6,13 +6,16 @@
 
 #include <lo2s/config.hpp>
 #include <lo2s/log.hpp>
+#include <lo2s/monitor/process_monitor_main.hpp>
 #include <lo2s/types/process.hpp>
 #include <lo2s/types/thread.hpp>
 #include <lo2s/util.hpp>
 
 #include <exception>
+#include <optional>
 #include <tuple>
 #include <utility>
+
 #include <cassert>
 
 namespace lo2s::monitor
@@ -28,19 +31,24 @@ ProcessMonitor::ProcessMonitor()
     }
 #endif
     trace_.emplace_monitoring_thread(gettid(), "ProcessMonitor", "ProcessMonitor");
+
+    process_monitor_main(trace_, *this);
 }
 
-void ProcessMonitor::insert_process(Process parent, Process child, std::string proc_name,
-                                    bool spawn)
+void ProcessMonitor::insert_process(std::optional<Process> parent, Process child,
+                                    std::optional<std::string> proc_name, bool spawn)
 {
-    trace_.process_handle(parent, child, proc_name);
+    auto& h = trace_.thread_registry().emplace(child.as_thread(), child, proc_name, parent);
     insert_thread(child, child.as_thread(), proc_name, spawn);
 
-    resolvers_.fork(parent, child);
+    if (parent.has_value())
+    {
+        h.is_forked_from(parent.value());
+    }
 }
 
-void ProcessMonitor::insert_thread(Process parent [[maybe_unused]], Thread child, std::string name,
-                                   bool spawn)
+void ProcessMonitor::insert_thread(std::optional<Process> parent [[maybe_unused]], Thread child,
+                                   std::optional<std::string> name, bool spawn)
 {
 #ifdef HAVE_BPF
     if (posix_monitor_)
@@ -48,7 +56,7 @@ void ProcessMonitor::insert_thread(Process parent [[maybe_unused]], Thread child
         posix_monitor_->insert_thread(child);
     }
 #endif
-    trace_.thread_handle(parent, child, name);
+    trace_.thread_registry().emplace(child, parent, name);
 
     if (config().perf.sampling.enabled ||
         !perf::EventComposer::instance().has_group_counters_for(child) ||
@@ -73,7 +81,7 @@ void ProcessMonitor::insert_thread(Process parent [[maybe_unused]], Thread child
 
 void ProcessMonitor::update_process_name(Process process, const std::string& name)
 {
-    trace_.process_handle(Process::no_parent(), process, name);
+    trace_.thread_registry().emplace(process.as_thread(), process, name);
 }
 
 void ProcessMonitor::exit_thread(Thread thread)
@@ -87,7 +95,6 @@ void ProcessMonitor::exit_thread(Thread thread)
     if (threads_.count(thread) != 0)
     {
         threads_.at(thread).stop();
-        threads_.at(thread).emplace_resolvers(resolvers_);
     }
     threads_.erase(thread);
 }
@@ -97,7 +104,6 @@ ProcessMonitor::~ProcessMonitor()
     for (auto& thread : threads_)
     {
         thread.second.stop();
-        thread.second.emplace_resolvers(resolvers_);
     }
 #ifdef HAVE_BPF
     if (posix_monitor_)

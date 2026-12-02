@@ -23,7 +23,7 @@ namespace lo2s::monitor
 {
 
 GPUMonitor::GPUMonitor(trace::Trace& trace, RingbufReader&& ringbuf_reader)
-: PollMonitor(trace, "GPUMonitor"), process_(ringbuf_reader.header()->pid),
+: PollMonitor(trace, "GPUMonitor"), trace_(trace), process_(ringbuf_reader.header()->pid),
   ringbuf_reader_(std::move(ringbuf_reader)), time_converter_(perf::time::Converter::instance()),
   local_cctx_tree_(trace.create_local_cctx_tree(trace::SampleKind::GPU, process_.as_thread()))
 {
@@ -32,6 +32,9 @@ GPUMonitor::GPUMonitor(trace::Trace& trace, RingbufReader&& ringbuf_reader)
 void GPUMonitor::finalize_thread()
 {
     local_cctx_tree_.cctx_leave(last_tp_, CCTX_LEVEL_PROCESS);
+
+    trace_.thread_registry().emplace(process_.as_thread()).get_gpu_resolver(functions_);
+    std::make_shared<ManualFunctionResolver>("gpu kernels", functions_);
 
     local_cctx_tree_.finalize();
 }
@@ -50,7 +53,7 @@ void GPUMonitor::monitor(int fd [[maybe_unused]])
             const auto end_tp = time_converter_(kernel->end_tp);
 
             local_cctx_tree_.cctx_enter(start_tp, CCTX_LEVEL_PROCESS,
-                                        CallingContext::process(process_),
+                                        CallingContext::thread(process_.as_thread()),
                                         CallingContext::gpu_kernel(kernel->kernel_id));
             local_cctx_tree_.cctx_leave(end_tp, CCTX_LEVEL_KERNEL);
 

@@ -135,7 +135,6 @@ MainMonitor::~MainMonitor()
     if (socket_monitor_)
     {
         socket_monitor_->stop();
-        socket_monitor_->emplace_resolvers(resolvers_);
     }
 
 #ifdef HAVE_X86_ENERGY
@@ -171,6 +170,6 @@ MainMonitor::~MainMonitor()
 
     metrics_.stop();
 
-    trace_.finalize(resolvers_);
+    trace_.finalize();
 }
 } // namespace lo2s::monitor

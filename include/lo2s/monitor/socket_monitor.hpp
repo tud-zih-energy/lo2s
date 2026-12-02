@@ -8,7 +8,6 @@
 #include <lo2s/monitor/gpu_monitor.hpp>
 #include <lo2s/monitor/openmp_monitor.hpp>
 #include <lo2s/monitor/poll_monitor.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/trace/fwd.hpp>
 
 #include <map>
@@ -30,14 +29,6 @@ public:
     std::string group() const override
     {
         return "lo2s::SocketMonitor";
-    }
-
-    void emplace_resolvers(Resolvers& resolvers)
-    {
-        for (auto& monitor : gpu_monitors_)
-        {
-            monitor.second.emplace_resolvers(resolvers);
-        }
     }
 
     ~SocketMonitor() override

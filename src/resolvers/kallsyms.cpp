@@ -5,7 +5,6 @@
 #include <lo2s/resolvers/kallsyms.hpp>
 
 #include <lo2s/address.hpp>
-#include <lo2s/function_resolver.hpp>
 #include <lo2s/log.hpp>
 
 #include <fstream>
@@ -19,7 +18,7 @@
 
 namespace lo2s
 {
-Kallsyms::Kallsyms() : FunctionResolver("[kernel]")
+Kallsyms::Kallsyms() : name_("[kernel]")
 {
     std::map<Address, std::string> entries;
     std::ifstream ksyms_file;

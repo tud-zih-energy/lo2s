@@ -29,9 +29,10 @@ public:
     ProcessMonitor& operator=(ProcessMonitor&&) = delete;
 
     ~ProcessMonitor() override;
-    void insert_process(Process parent, Process child, std::string proc_name,
-                        bool spawn = false) override;
-    void insert_thread(Process parent, Thread child, std::string name, bool spawn = false) override;
+    void insert_process(std::optional<Process> parent, Process child,
+                        std::optional<std::string> proc_name, bool spawn = false) override;
+    void insert_thread(std::optional<Process> parent, Thread child, std::optional<std::string> name,
+                       bool spawn = false) override;
 
     void exit_thread(Thread thread) override;
 

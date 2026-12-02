@@ -36,12 +36,18 @@ public:
         const auto it = kallsyms_.find(Range{ addr });
         if (it != kallsyms_.end())
         {
-            return LineInfo::for_function("", it->second.c_str(), 1, "[kernel]");
+            return LineInfo::for_function("[kernel]", it->second.c_str(), 1, 1, 1, "[kernel]");
         }
         return LineInfo::for_binary("[kernel]");
     }
 
+    std::string name() override
+    {
+        return name_;
+    }
+
 private:
+    std::string name_;
     std::map<Range, std::string> kallsyms_;
     Address start_ = Address::max();
 };

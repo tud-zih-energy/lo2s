@@ -132,11 +132,17 @@ struct ByMetricWriterTag
 
 using ByMetricWriter = SimpleKeyType<std::variant<Cpu, Thread>, ByMetricWriterTag>;
 
-struct ByLineInfoTag
+struct ByRegionTag
 {
 };
 
-using ByLineInfo = SimpleKeyType<LineInfo, ByLineInfoTag>;
+using ByRegion = SimpleKeyType<Region, ByRegionTag>;
+
+struct BySourceCodeLocationTag
+{
+};
+
+using BySourceCodeLocation = SimpleKeyType<SourceCodeLocation, BySourceCodeLocationTag>;
 
 struct BySamplingEventName
 {
@@ -166,14 +172,14 @@ template <>
 struct Holder<otf2::definition::system_tree_node>
 {
     using type = otf2::lookup_definition_holder<otf2::definition::system_tree_node, ByCore,
-                                                ByProcess, ByBlockDevice, ByCpu, ByPackage>;
+                                                ByThread, ByBlockDevice, ByCpu, ByPackage>;
 };
 
 template <>
 struct Holder<otf2::definition::regions_group>
 {
-    using type =
-        otf2::lookup_definition_holder<otf2::definition::regions_group, ByString, ByProcess>;
+    using type = otf2::lookup_definition_holder<otf2::definition::regions_group, ByThread, ByString,
+                                                ByProcess>;
 };
 
 template <>
@@ -229,33 +235,33 @@ template <>
 struct Holder<otf2::definition::region>
 {
     using type =
-        otf2::lookup_definition_holder<otf2::definition::region, ByThread, ByLineInfo, BySyscall>;
+        otf2::lookup_definition_holder<otf2::definition::region, ByThread, ByRegion, BySyscall>;
 };
 
 template <>
 struct Holder<otf2::definition::calling_context>
 {
     using type = otf2::lookup_definition_holder<otf2::definition::calling_context, ByThread,
-                                                ByLineInfo, BySyscall>;
+                                                BySourceCodeLocation, BySyscall>;
 };
 
 template <>
 struct Holder<otf2::definition::source_code_location>
 {
-    using type = otf2::lookup_definition_holder<otf2::definition::source_code_location, ByLineInfo,
-                                                BySyscall>;
+    using type = otf2::lookup_definition_holder<otf2::definition::source_code_location,
+                                                BySourceCodeLocation, BySyscall>;
 };
 
 template <>
 struct Holder<otf2::definition::comm>
 {
-    using type = otf2::lookup_definition_holder<otf2::definition::comm, ByProcess,
+    using type = otf2::lookup_definition_holder<otf2::definition::comm, ByThread,
                                                 ByThreadFdInstance, ByBlockDevice>;
 };
 
 template <>
 struct Holder<otf2::definition::comm_group>
 {
-    using type = otf2::lookup_definition_holder<otf2::definition::comm_group, ByProcess>;
+    using type = otf2::lookup_definition_holder<otf2::definition::comm_group, ByThread>;
 };
 } // namespace lo2s::trace

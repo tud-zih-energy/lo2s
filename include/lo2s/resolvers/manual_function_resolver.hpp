@@ -16,8 +16,8 @@ namespace lo2s
 class ManualFunctionResolver : public FunctionResolver
 {
 public:
-    ManualFunctionResolver(const std::string& name, std::map<Address, std::string>& functions)
-    : FunctionResolver(name), functions_(functions)
+    ManualFunctionResolver(std::string name, const std::map<Address, std::string>& functions)
+    : name_(std::move(name)), functions_(functions)
     {
     }
 
@@ -25,13 +25,19 @@ public:
     {
         if (functions_.count(address))
         {
-            return LineInfo::for_function("", functions_.at(address).c_str(), 1, name_);
+            return LineInfo::for_function("", functions_.at(address).c_str(), 1, 1, 1, name_);
         }
 
         return LineInfo::for_unknown_function();
     }
 
+    std::string name() override
+    {
+        return name_;
+    }
+
 protected:
+    std::string name_;
     std::map<Address, std::string> functions_;
 };
 

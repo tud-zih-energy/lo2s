@@ -4,26 +4,21 @@
 
 #include <lo2s/trace/trace.hpp>
 
-#include <lo2s/address.hpp>
 #include <lo2s/calling_context.hpp>
 #include <lo2s/config.hpp>
-#include <lo2s/execution_scope_group.hpp>
 #include <lo2s/line_info.hpp>
 #include <lo2s/local_cctx_tree.hpp>
 #include <lo2s/log.hpp>
-#include <lo2s/ompt/events.hpp>
 #include <lo2s/perf/bio/block_device.hpp>
 #include <lo2s/perf/counter/counter_collection.hpp>
 #include <lo2s/perf/tracepoint/event_attr.hpp>
 #include <lo2s/perf/tracepoint/format.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/summary.hpp>
 #include <lo2s/syscalls.hpp>
 #include <lo2s/thread_fd_instance.hpp>
 #include <lo2s/time/time.hpp>
 #include <lo2s/trace/handle.hpp>
 #include <lo2s/trace/reg_keys.hpp>
-#include <lo2s/trace/thread_names.hpp>
 #include <lo2s/types/core.hpp>
 #include <lo2s/types/cpu.hpp>
 #include <lo2s/types/package.hpp>
@@ -51,6 +46,7 @@
 #include <otf2xx/definition/metric_instance.hpp>
 #include <otf2xx/definition/metric_member.hpp>
 #include <otf2xx/definition/region.hpp>
+#include <otf2xx/definition/source_code_location.hpp>
 #include <otf2xx/definition/string.hpp>
 #include <otf2xx/definition/system_tree_node.hpp>
 #include <otf2xx/definition/system_tree_node_domain.hpp>
@@ -109,7 +105,7 @@ std::string get_trace_name()
 } // namespace
 
 Trace::Trace()
-: trace_name_(get_trace_name()),
+: trace_name_(get_trace_name()), thread_registry_(*this),
   archive_(trace_name_, "traces", OTF2_FILEMODE_WRITE, config().otf2.event_chunk_size,
            config().otf2.definition_chunk_size),
   registry_(archive_.registry()),
@@ -154,8 +150,6 @@ Trace::Trace()
 
     registry_.create<otf2::definition::system_tree_node_domain>(
         system_tree_root_node_, otf2::common::system_tree_node_domain::shared_memory);
-
-    ThreadGroup::instance().add_process(Process::no_parent());
 
     if (config().perf.block_io.enabled)
     {
@@ -247,15 +241,14 @@ otf2::writer::local& Trace::sample_writer(SampleKind kind, std::variant<Cpu, Thr
     if (std::holds_alternative<Thread>(scope))
     {
         const auto thread = std::get<Thread>(scope);
-        auto process_hd = process_handle(Process::no_parent(),
-                                         ThreadGroup::instance().get_process(thread), std::nullopt);
+        auto& thread_hd = thread_registry_.emplace(thread);
 
         const auto& intern_location = registry_.emplace<otf2::definition::location>(
             BySampleWriter(std::make_pair(kind, scope)), to_otf2_string(scope_get_name(scope)),
-            process_hd.location_group(), otf2::definition::location::location_type::cpu_thread);
+            thread_hd.location_group(), otf2::definition::location::location_type::cpu_thread);
         comm_locations_group_.add_member(intern_location);
 
-        process_hd.comm_group().add_member(intern_location);
+        thread_hd.comm_group().add_member(intern_location);
         return archive_(intern_location);
     }
     const auto cpu = std::get<Cpu>(scope);
@@ -279,10 +272,7 @@ otf2::writer::local& Trace::syscall_writer(std::variant<Cpu, Thread> scope)
     }
     else
     {
-        gr = &process_handle(Process::no_parent(),
-                             ThreadGroup::instance().get_process(std::get<Thread>(scope)),
-                             std::nullopt)
-                  .location_group();
+        gr = &thread_registry_.emplace(std::get<Thread>(scope)).location_group();
     }
     const auto& intern_location = registry_.emplace<otf2::definition::location>(
         BySyscallWriter(scope),
@@ -301,10 +291,7 @@ otf2::writer::local& Trace::metric_writer(std::variant<Cpu, Thread> scope)
     }
     else
     {
-        gr = &process_handle(Process::no_parent(),
-                             ThreadGroup::instance().get_process(std::get<Thread>(scope)),
-                             std::nullopt)
-                  .location_group();
+        gr = &thread_registry_.emplace(std::get<Thread>(scope)).location_group();
     }
     const auto& intern_location = registry_.emplace<otf2::definition::location>(
         ByMetricWriter(scope), to_otf2_string(scope_get_name(scope)), *gr,
@@ -340,9 +327,7 @@ otf2::writer::local& Trace::bio_writer(BlockDevice dev)
 
 otf2::writer::local& Trace::posix_io_writer(Thread thread)
 {
-    auto& loc = process_handle(Process::no_parent(), ThreadGroup::instance().get_process(thread),
-                               std::nullopt)
-                    .location_group();
+    auto& loc = thread_registry_.emplace(thread).location_group();
 
     const auto& intern_location = registry_.emplace<otf2::definition::location>(
         ByPosixIoWriter(thread), to_otf2_string(fmt::format("thread {}", thread.as_int())), loc,
@@ -420,8 +405,9 @@ otf2::definition::io_handle& Trace::posix_io_handle(Thread thread, int fd, int i
     auto& handle = registry_.emplace<otf2::definition::io_handle>(
         ByThreadFdInstance(id), filename, file, posix_paradigm_,
         otf2::common::io_handle_flag_type::none,
-        process_handle(Process::no_parent(), ThreadGroup::instance().get_process(thread),
-                       std::nullopt)
+        thread_registry_
+            .emplace(thread)
+
             .comm());
 
     // Mark stdin, stdout and stderr as pre-created, because they are
@@ -499,130 +485,6 @@ otf2::definition::metric_class& Trace::metric_class()
                                                             otf2::common::recorder_kind::abstract);
 }
 
-otf2::definition::calling_context&
-Trace::cctx_for_gpu_kernel(uint64_t kernel_id, Resolvers& r, Process p, GlobalCctxNode& global_node)
-{
-    LineInfo line_info = LineInfo::for_unknown_function();
-
-    const auto fr = r.gpu_function_resolvers.find(p);
-
-    if (fr != r.gpu_function_resolvers.end())
-    {
-        line_info = fr->second->lookup_line_info(Address{ kernel_id });
-    }
-
-    auto& new_cctx = registry_.create<otf2::definition::calling_context>(
-        intern_region(line_info), intern_scl(line_info), *global_node.cctx);
-
-    return new_cctx;
-}
-
-otf2::definition::calling_context& Trace::cctx_for_openmp(const CallingContext& context,
-                                                          Resolvers& r, Process p,
-                                                          GlobalCctxNode& global_node)
-{
-    LineInfo line_info = LineInfo::for_unknown_function();
-
-    ompt::OMPTCctx cctx = context.to_omp_cctx();
-    const auto addr = Address(cctx.addr);
-
-    const auto fr = r.function_resolvers.find(p);
-    if (fr != r.function_resolvers.end())
-    {
-        const auto it = fr->second.find(addr);
-
-        if (it != fr->second.end())
-        {
-            line_info = it->second->lookup_line_info(addr, it->first.range.start.value());
-        }
-    }
-
-    if (line_info == LineInfo::for_unknown_function() && ThreadNames::instance().has(p.as_thread()))
-    {
-        line_info.dso = ThreadNames::instance().get(p.as_thread());
-    }
-
-    std::string omp_name;
-    switch (cctx.type)
-    {
-    case ompt::OMPType::PARALLEL:
-        omp_name = fmt::format("ompt::parallel({})", cctx.num_threads);
-        break;
-    case ompt::OMPType::MASTER:
-        omp_name = "ompt::master";
-        break;
-    case ompt::OMPType::SYNC:
-        omp_name = "ompt::sync";
-        break;
-    case ompt::OMPType::LOOP:
-        omp_name = "ompt::loop";
-        break;
-    case ompt::OMPType::WORKSHARE:
-        omp_name = "ompt::workshare";
-        break;
-    case ompt::OMPType::OTHER:
-        omp_name = "ompt::other";
-        break;
-    }
-
-    if (line_info == LineInfo::for_unknown_function())
-    {
-        line_info.function = omp_name;
-    }
-    else
-    {
-        line_info.function = fmt::format("{} {}", omp_name, line_info.function);
-    }
-
-    auto& new_cctx = registry_.create<otf2::definition::calling_context>(
-        intern_region(line_info), intern_scl(line_info), *global_node.cctx);
-
-    return new_cctx;
-}
-
-otf2::definition::calling_context& Trace::cctx_for_address(Address addr, Resolvers& r, Process p,
-                                                           GlobalCctxNode& global_node)
-{
-    Log::trace() << "Resolving: " << addr << " in " << p.as_int();
-
-    LineInfo line_info = LineInfo::for_unknown_function();
-
-    auto& fr = r.function_resolvers.emplace(p, p).first->second;
-    const auto it = fr.find(addr);
-    if (it != fr.end())
-    {
-        Log::trace() << "Resolving " << addr << " in object: ";
-        Log::trace() << it->first.to_string() << " " << it->second->name() << "PID: " << p.as_int()
-                     << " (" << ThreadNames::instance().get(p.as_thread()) << ")";
-        line_info = it->second->lookup_line_info(
-            addr, (it->first.range.start.value() - it->first.pgoff.value()));
-    }
-    else
-    {
-        Log::trace() << "No object found for: " << addr << " in " << p.as_int() << " ("
-                     << ThreadNames::instance().get(p.as_thread()) << ")";
-    }
-
-    auto& new_cctx = registry_.create<otf2::definition::calling_context>(
-        intern_region(line_info), intern_scl(line_info), *global_node.cctx);
-
-    registry_.create<otf2::definition::calling_context_property>(
-        new_cctx, to_otf2_string("ip"),
-        otf2::attribute_value(to_otf2_string(std::to_string(addr.value()))));
-
-    return new_cctx;
-}
-
-otf2::definition::calling_context& Trace::cctx_for_thread(Thread thread, Process p)
-{
-
-    return thread_handle(p, thread, std::nullopt).calling_context();
-}
-
-otf2::definition::calling_context& Trace::cctx_for_process(Process process)
-{
-    return thread_handle(process, process.as_thread(), std::nullopt).calling_context();
-}
 
 namespace
 {
@@ -632,12 +494,11 @@ struct MergeElememt
     const LocalCctxNode& local_node;
     const CallingContext& global_cctx;
     GlobalCctxNode& global_node;
-    Process p;
+    std::optional<Thread> t;
 };
 }
 
-otf2::definition::mapping_table Trace::merge_calling_contexts(const LocalCctxTree& local_cctxs,
-                                                              Resolvers& r)
+otf2::definition::mapping_table Trace::merge_calling_contexts(const LocalCctxTree& local_cctxs)
 {
 #ifndef NDEBUG
     std::vector<uint32_t> mappings(local_cctxs.num_cctx(), -1u);
@@ -652,7 +513,7 @@ otf2::definition::mapping_table Trace::merge_calling_contexts(const LocalCctxTre
         local_cctxs.get_tree().second,
         calling_context_tree_.first,
         calling_context_tree_.second,
-        Process::invalid(),
+        std::nullopt,
     });
 
     while (!to_merge.empty())
@@ -671,23 +532,66 @@ otf2::definition::mapping_table Trace::merge_calling_contexts(const LocalCctxTre
                 switch (local_child.first.type)
                 {
                 case lo2s::CallingContextType::SAMPLE_ADDR:
-                    new_cctx = &cctx_for_address(local_child.first.to_addr(), r, cur_merge.p,
-                                                 cur_merge.global_node);
+                {
+                    if (cur_merge.t.has_value())
+                    {
+                        auto& th = thread_registry().emplace(cur_merge.t.value());
+                        new_cctx = &th.for_address(local_child.first.to_addr(),
+                                                   *cur_merge.global_node.cctx);
+                    }
+                    else
+                    {
+                        const auto line_info = LineInfo::for_unknown_function();
+                        new_cctx = &registry_.create<otf2::definition::calling_context>(
+                            intern_region(line_info), intern_scl(line_info));
+                    }
                     break;
+                }
                 case lo2s::CallingContextType::GPU_KERNEL:
-                    new_cctx = &cctx_for_gpu_kernel(local_child.first.to_kernel_id(), r,
-                                                    cur_merge.p, cur_merge.global_node);
+                {
+                    if (cur_merge.t.has_value())
+                    {
+                        auto& th = thread_registry().emplace(cur_merge.t.value());
+                        new_cctx = &th.for_gpu_kernel(local_child.first.to_kernel_id(),
+                                                      *cur_merge.global_node.cctx);
+                    }
+                    else
+                    {
+                        const auto line_info = LineInfo::for_unknown_function();
+                        new_cctx = &registry_.create<otf2::definition::calling_context>(
+                            intern_region(line_info), intern_scl(line_info));
+                    }
                     break;
+                }
                 case lo2s::CallingContextType::OPENMP:
-                    new_cctx =
-                        &cctx_for_openmp(local_child.first, r, cur_merge.p, cur_merge.global_node);
+                {
+                    if (cur_merge.t.has_value())
+                    {
+                        auto& th = thread_registry().emplace(cur_merge.t.value());
+                        new_cctx = &th.for_openmp(local_child.first, *cur_merge.global_node.cctx);
+                    }
+                    else
+                    {
+                        const auto line_info = LineInfo::for_unknown_function();
+                        new_cctx = &registry_.create<otf2::definition::calling_context>(
+                            intern_region(line_info), intern_scl(line_info));
+                    }
                     break;
+                }
                 case lo2s::CallingContextType::THREAD:
-                    new_cctx = &cctx_for_thread(local_child.first.to_thread(), cur_merge.p);
+                {
+                    cur_merge.t = local_child.first.to_thread();
+                    auto& th = thread_registry().emplace(cur_merge.t.value());
+                    new_cctx = &th.calling_context();
                     break;
+                }
                 case lo2s::CallingContextType::PROCESS:
-                    new_cctx = &cctx_for_process(local_child.first.to_process());
+                {
+                    cur_merge.t = local_child.first.to_process().as_thread();
+                    auto& th = thread_registry().emplace(cur_merge.t.value());
+                    new_cctx = &th.calling_context();
                     break;
+                }
                 case lo2s::CallingContextType::SYSCALL:
                     new_cctx = &cctx_for_syscall(local_child.first.to_syscall_id());
                     break;
@@ -707,10 +611,10 @@ otf2::definition::mapping_table Trace::merge_calling_contexts(const LocalCctxTre
 
             if (!local_child.second.children.empty())
             {
-                Process ctx_p = cur_merge.p;
-                if (global_child->first.type == CallingContextType::PROCESS)
+                auto ctx_p = cur_merge.t;
+                if (global_child->first.type == CallingContextType::THREAD)
                 {
-                    ctx_p = global_child->first.to_process();
+                    ctx_p = global_child->first.to_thread();
                 }
                 to_merge.push(MergeElememt{
                     local_child.first,
@@ -847,16 +751,16 @@ void Trace::emplace_monitoring_thread(Thread thread, const std::string& name,
 const otf2::definition::source_code_location& Trace::intern_scl(const LineInfo& info)
 {
     return registry_.emplace<otf2::definition::source_code_location>(
-        ByLineInfo(info), to_otf2_string(info.file), info.line);
+        BySourceCodeLocation(info.to_source_code_location()), to_otf2_string(info.file), info.line);
 }
 
 const otf2::definition::region& Trace::intern_region(const LineInfo& info)
 {
     const auto& name_str = to_otf2_string(info.function);
     const auto& region = registry_.emplace<otf2::definition::region>(
-        ByLineInfo(info), name_str, name_str, name_str, otf2::common::role_type::function,
+        ByRegion(info.to_region()), name_str, name_str, name_str, otf2::common::role_type::function,
         otf2::common::paradigm_type::sampling, otf2::common::flags_type::none,
-        to_otf2_string(info.file), info.line, 0);
+        to_otf2_string(info.file), info.begin_function, info.end_function);
 
     if (registry_.has<otf2::definition::regions_group>(ByString(info.dso)))
     {
@@ -887,40 +791,15 @@ LocalCctxTree& Trace::create_local_cctx_tree(SampleKind kind, std::variant<Cpu, 
     return local_cctx_trees_.emplace_back(*this, kind, scope);
 }
 
-void Trace::finalize(Resolvers& resolvers)
+void Trace::finalize()
 {
-    Log::trace() << "Registered resolvers: ";
-    for (auto& resolver : resolvers.function_resolvers)
-    {
-        Log::trace() << resolver.first;
-        resolver.second.print();
-    }
+    thread_registry_.finalize();
     for (auto& local_cctx : local_cctx_trees_)
     {
         if (local_cctx.num_cctx() > 0)
         {
-            const auto& mapping = merge_calling_contexts(local_cctx, resolvers);
+            const auto& mapping = merge_calling_contexts(local_cctx);
             local_cctx.writer() << mapping;
-        }
-    }
-    for (const auto& thread : ThreadNames::instance().names())
-    {
-        const auto& cctx =
-            thread_handle(Process::no_parent(), thread.first, std::nullopt).calling_context();
-        try
-        {
-            Process const process = ThreadGroup::instance().get_process(thread.first);
-            if (resolvers.function_resolvers.count(process) == 1)
-            {
-                registry_.create<otf2::definition::calling_context_property>(
-                    cctx, to_otf2_string("MAPS"),
-                    otf2::attribute_value(
-                        to_otf2_string(resolvers.function_resolvers.at(process).to_string())));
-            }
-        }
-        catch (const std::out_of_range&)
-        {
-            Log::warn() << "Could not insert \'MAPS\' cctx property for" << thread.first;
         }
     }
     local_cctx_trees_.clear();
@@ -929,21 +808,6 @@ void Trace::finalize(Resolvers& resolvers)
     {
         Log::error() << "Trace::merge_calling_contexts was called twice."
                         "This is a bug, please report it to the developers.";
-    }
-
-    for (const auto& thread : ThreadNames::instance().names())
-    {
-
-        if (ThreadGroup::instance().is_process(thread.first))
-        {
-            process_handle(Process::no_parent(), thread.first.as_process(), thread.second);
-        }
-        auto thread_hd = thread_handle(Process::no_parent(), thread.first, thread.second);
-
-        process_handle(Process::no_parent(), ThreadGroup::instance().get_process(thread.first),
-                       std::nullopt)
-            .regions_group()
-            .add_member(thread_hd.region());
     }
 
     if (starting_time_ > stopping_time_)
@@ -974,16 +838,6 @@ void Trace::finalize(Resolvers& resolvers)
     std::filesystem::create_symlink(trace_name_, symlink_path);
 }
 
-ProcessHandle Trace::process_handle(Process parent, Process process,
-                                    std::optional<std::string> name)
-{
-    return { parent, process, std::move(name), *this };
-}
-
-ThreadHandle Trace::thread_handle(Process process, Thread thread, std::optional<std::string> name)
-{
-    return { process, thread, std::move(name), *this };
-}
 
 CpuHandle Trace::cpu_handle(Cpu cpu)
 {

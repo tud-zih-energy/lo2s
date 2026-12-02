@@ -11,7 +11,6 @@
 #include <lo2s/monitor/poll_monitor.hpp>
 #include <lo2s/perf/time/converter.hpp>
 #include <lo2s/rb/reader.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/resolvers/manual_function_resolver.hpp>
 #include <lo2s/trace/fwd.hpp>
 #include <lo2s/types/process.hpp>
@@ -19,7 +18,6 @@
 #include <otf2xx/chrono/time_point.hpp>
 
 #include <map>
-#include <memory>
 #include <string>
 
 #include <cstdint>
@@ -37,19 +35,6 @@ public:
         return "lo2s::GPUMonitor";
     }
 
-    void emplace_resolvers(Resolvers& resolvers)
-    {
-        try
-        {
-            resolvers.gpu_function_resolvers[process_] =
-                std::make_shared<ManualFunctionResolver>("gpu kernels", functions_);
-        }
-        catch (lo2s::Range::Error& e)
-        {
-            Log::warn() << "Could not create GPU function resolver: " << e.what();
-        }
-    }
-
 protected:
     void finalize_thread() override;
     void monitor(int fd) override;
@@ -58,6 +43,7 @@ private:
     static constexpr int CCTX_LEVEL_PROCESS = 1;
     static constexpr int CCTX_LEVEL_KERNEL = 2;
 
+    trace::Trace& trace_;
     Process process_;
     RingbufReader ringbuf_reader_;
     perf::time::Converter& time_converter_;

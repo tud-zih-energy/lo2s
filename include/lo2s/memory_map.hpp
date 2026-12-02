@@ -5,6 +5,7 @@
 #pragma once
 
 #include <lo2s/address.hpp>
+#include <lo2s/dwarf_resolve.hpp>
 #include <lo2s/function_resolver.hpp>
 #include <lo2s/log.hpp>
 #include <lo2s/resolvers/kallsyms.hpp>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
@@ -40,8 +42,30 @@ public:
 
     ~MemoryMap() = default;
 
+    void emplace(Mapping new_mapping, const std::string& filename)
+    {
+        if (known_non_executable(filename))
+        {
+            return;
+        }
+
+        auto dr = DwarfFunctionResolver::cache(filename);
+
+        if (dr.has_value())
+        {
+            emplace(new_mapping, dr.value());
+        }
+        else
+        {
+            emplace(new_mapping, BinaryFunctionResolver::cache(filename));
+        }
+    }
     void emplace(Mapping new_mapping, std::shared_ptr<T> to_emplace)
     {
+        if (to_emplace == nullptr)
+        {
+            throw std::runtime_error("Can not be null!");
+        }
         /*
          * Mappings should not overlap in the final data structure.
          * However, a `new_mapping` can overlap with existing mappings in three ways:

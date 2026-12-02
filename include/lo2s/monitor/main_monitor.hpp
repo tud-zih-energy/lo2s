@@ -18,7 +18,6 @@
 #include <lo2s/monitor/socket_monitor.hpp>
 #include <lo2s/monitor/tracepoint_monitor.hpp>
 #include <lo2s/perf/bio/writer.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/trace/trace.hpp>
 
 #include <memory>
@@ -40,7 +39,6 @@ public:
 
 protected:
     trace::Trace trace_;
-    Resolvers resolvers_;
     metric::plugin::Metrics metrics_;
     std::vector<std::unique_ptr<TracepointMonitor>> tracepoint_monitors_;
 

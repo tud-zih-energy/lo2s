@@ -11,7 +11,6 @@
 #include <lo2s/perf/counter/userspace/writer.hpp>
 #include <lo2s/perf/sample/writer.hpp>
 #include <lo2s/perf/syscall/writer.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/trace/fwd.hpp>
 
 #include <memory>
@@ -33,14 +32,6 @@ public:
             return "lo2s::CpuMonitor";
         }
         return "lo2s::ThreadMonitor";
-    }
-
-    void emplace_resolvers(Resolvers& resolvers)
-    {
-        if (sample_writer_)
-        {
-            sample_writer_->emplace_resolvers(resolvers);
-        }
     }
 
 protected:
