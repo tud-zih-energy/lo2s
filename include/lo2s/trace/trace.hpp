@@ -4,7 +4,6 @@
 #pragma once
 #include <lo2s/address.hpp>
 #include <lo2s/calling_context.hpp>
-#include <lo2s/execution_scope_group.hpp>
 #include <lo2s/line_info.hpp>
 #include <lo2s/local_cctx_tree.hpp>
 #include <lo2s/perf/bio/block_device.hpp>
@@ -12,9 +11,9 @@
 #include <lo2s/perf/event_attr.hpp>
 #include <lo2s/perf/event_composer.hpp>
 #include <lo2s/perf/tracepoint/event_attr.hpp>
-#include <lo2s/resolvers.hpp>
 #include <lo2s/trace/handle.hpp>
 #include <lo2s/trace/reg_keys.hpp>
+#include <lo2s/trace/thread_handle.hpp>
 #include <lo2s/types/core.hpp>
 #include <lo2s/types/cpu.hpp>
 #include <lo2s/types/package.hpp>
@@ -47,7 +46,6 @@
 #include <deque>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <string>
 
@@ -80,9 +78,8 @@ public:
     void emplace_monitoring_thread(Thread t, const std::string& name, const std::string& group);
 
     LocalCctxTree& create_local_cctx_tree(SampleKind kind, std::variant<Cpu, Thread> scope);
-    otf2::definition::mapping_table merge_calling_contexts(const LocalCctxTree& local_cctxs,
-                                                           Resolvers& resolvers);
-    void finalize(Resolvers& resolvers);
+    otf2::definition::mapping_table merge_calling_contexts(const LocalCctxTree& local_cctxs);
+    void finalize();
 
     otf2::definition::mapping_table merge_syscall_contexts(const std::set<int64_t>& used_syscalls);
 
@@ -164,26 +161,21 @@ public:
         return kernel_regions_group_;
     }
 
-    ProcessHandle process_handle(Process parent, Process process, std::optional<std::string> name);
-    ThreadHandle thread_handle(Process process, Thread thread, std::optional<std::string> name);
+    ThreadRegistry& thread_registry()
+    {
+        return thread_registry_;
+    }
     CpuHandle cpu_handle(Cpu cpu);
 
     PackageHandle package_handle(Package pkg);
     CoreHandle core_handle(Core core);
 
     const otf2::definition::string& to_otf2_string(const std::string& /*name*/);
+    const otf2::definition::source_code_location& intern_scl(const LineInfo& /*info*/);
+
+    const otf2::definition::region& intern_region(const LineInfo& /*info*/);
 
 private:
-    otf2::definition::calling_context& cctx_for_gpu_kernel(uint64_t kernel_id, Resolvers& r,
-                                                           Process p, GlobalCctxNode& global_node);
-    otf2::definition::calling_context& cctx_for_openmp(const CallingContext& context, Resolvers& r,
-                                                       Process p, GlobalCctxNode& global_node);
-    otf2::definition::calling_context& cctx_for_address(Address addr, Resolvers& r, Process p,
-                                                        GlobalCctxNode& global_node);
-    otf2::definition::calling_context& cctx_for_thread(Thread thread, Process p);
-    otf2::definition::calling_context& cctx_for_process(Process process);
-    otf2::definition::calling_context& cctx_for_syscall(int64_t syscall_id);
-
     otf2::definition::system_tree_node bio_parent_node(BlockDevice& device)
     {
         if (device.type == BlockDeviceType::PARTITION &&
@@ -196,15 +188,13 @@ private:
         return bio_system_tree_node_;
     }
 
-    const otf2::definition::source_code_location& intern_scl(const LineInfo& /*info*/);
-
-    const otf2::definition::region& intern_region(const LineInfo& /*info*/);
-
+    otf2::definition::calling_context& cctx_for_syscall(int64_t syscall_id);
     void add_lo2s_property(const std::string& name, const std::string& value);
 
     static constexpr pid_t METRIC_PID = 0;
 
     std::string trace_name_;
+    ThreadRegistry thread_registry_;
     otf2::writer::Archive<otf2::lookup_registry<Holder>> archive_;
     otf2::lookup_registry<Holder>& registry_;
 

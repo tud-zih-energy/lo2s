@@ -11,15 +11,24 @@
 #include <lo2s/monitor/system_process_monitor.hpp>
 #include <lo2s/topology.hpp>
 #include <lo2s/trace/trace.hpp>
+#include <lo2s/util.hpp>
 
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <regex>
 #include <stdexcept>
+#include <string>
 #include <system_error>
+#include <tuple>
 
 #include <cassert>
 #include <csignal>
+
+extern "C"
+{
+#include <sys/types.h>
+}
 
 namespace lo2s::monitor
 {
@@ -36,11 +45,11 @@ void emplace_all_running(trace::Trace& trace)
         {
             proc_name = procs.second.at(process.as_thread());
         }
-        trace.process_handle(Process::no_parent(), process, proc_name);
+        trace.thread_registry().emplace(process.as_thread(), process, proc_name);
         for (const auto& comm : procs.second)
 
         {
-            trace.thread_handle(process, comm.first, comm.second);
+            trace.thread_registry().emplace(comm.first, process, comm.second);
         }
     }
 }
@@ -65,19 +74,23 @@ CpuSetMonitor::CpuSetMonitor()
                 {
                     const pid_t pid = std::stol(pid_match[1]);
 
-                    auto maps = read_maps(Process(pid));
-                    Process p(pid);
-                    resolvers_.function_resolvers.emplace(std::piecewise_construct,
-                                                          std::forward_as_tuple(p),
-                                                          std::forward_as_tuple(p));
-                    for (auto& map : maps)
+                    const auto maps = read_maps(Process(pid));
+                    Process process(pid);
+
+                    auto& fr = trace_.thread_registry()
+                                   .emplace(process.as_thread(), process)
+                                   .get_function_resolver();
+                    if (fr.has_value())
                     {
-                        resolvers_.emplace_mappings_for(p, map.first, map.second);
+                        for (const auto& map : maps)
+                        {
+                            fr->emplace(map.first, map.second);
+                        }
                     }
                 }
             }
         }
-        catch (std::exception& e)
+        catch (std::filesystem::filesystem_error& e)
         {
             Log::debug() << "Traversing /proc failed: " << e.what();
         }
@@ -94,8 +107,9 @@ CpuSetMonitor::CpuSetMonitor()
         {
             Log::debug() << "Create cstate recorder for cpu #" << cpu.as_int();
 
-            auto inserted = monitors_.emplace(std::piecewise_construct, std::forward_as_tuple(cpu),
-                                              std::forward_as_tuple(cpu, trace_, false));
+            const auto inserted =
+                monitors_.emplace(std::piecewise_construct, std::forward_as_tuple(cpu),
+                                  std::forward_as_tuple(cpu, trace_, false));
             assert(inserted.second);
             // directly start the measurement thread
             inserted.first->second.start();
@@ -136,7 +150,7 @@ void CpuSetMonitor::run()
     if (config().put.command.empty() && config().general.process == Process::invalid())
     {
         int sig = 0;
-        auto ret = sigwait(&ss, &sig);
+        const auto ret = sigwait(&ss, &sig);
         std::cout << "[ lo2s: Encountered SIGINT. Stopping measurements and closing trace ]"
                   << std::endl;
         if (ret)
@@ -149,7 +163,7 @@ void CpuSetMonitor::run()
         try
         {
             SystemProcessMonitor monitor(trace_);
-            process_monitor_main(monitor);
+            process_monitor_main(trace_, monitor);
         }
         catch (std::system_error& e)
         {
@@ -168,7 +182,6 @@ void CpuSetMonitor::run()
     for (auto& monitor_elem : monitors_)
     {
         monitor_elem.second.stop();
-        monitor_elem.second.emplace_resolvers(resolvers_);
     }
 
     throw std::system_error(0, std::system_category());

@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include <lo2s/execution_scope_group.hpp>
 #include <lo2s/monitor/abstract_process_monitor.hpp>
 #include <lo2s/types/process.hpp>
 #include <lo2s/types/thread.hpp>
@@ -12,6 +11,8 @@
 #include <string>
 
 #include <cstddef>
+
+#include "lo2s/trace/trace.hpp"
 
 extern "C"
 {
@@ -30,7 +31,7 @@ class ProcessController
     };
 
 public:
-    ProcessController(Process child, const std::string& name, bool spawn,
+    ProcessController(trace::Trace& trace, Process child, const std::string& name, bool spawn,
                       monitor::AbstractProcessMonitor& monitor);
 
     ProcessController(ProcessController&) = delete;
@@ -47,6 +48,7 @@ private:
     SignalHandlingState handle_signal(Thread child, int status);
     SignalHandlingState handle_stop_signal(Thread child, int status);
 
+    trace::Trace& trace_;
     Thread first_child_;
     sighandler_t default_signal_handler;
     monitor::AbstractProcessMonitor& monitor_;

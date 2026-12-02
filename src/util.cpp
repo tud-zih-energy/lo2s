@@ -22,6 +22,7 @@
 #include <ios>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -139,7 +140,7 @@ std::string get_process_comm(Process process)
     }
 }
 
-std::string get_task_comm(Process process, Thread thread)
+std::optional<std::string> get_task_comm(Process process, Thread thread)
 {
     const auto task_comm = std::filesystem::path{ "/proc" } / std::to_string(process.as_int()) /
                            "task" / std::to_string(thread.as_int()) / "comm";
@@ -150,7 +151,7 @@ std::string get_task_comm(Process process, Thread thread)
     catch (const std::ios::failure&)
     {
         Log::warn() << "Failed to get name for " << thread << " in " << process;
-        return fmt::format("[thread {}]", thread.as_int());
+        return std::nullopt;
     }
 }
 
@@ -181,10 +182,10 @@ const struct ::utsname& get_uname()
     return instance.uname;
 }
 
-std::map<Process, std::map<Thread, std::string>> get_comms_for_running_threads()
+std::map<Process, std::map<Thread, std::optional<std::string>>> get_comms_for_running_threads()
 {
 
-    std::map<Process, std::map<Thread, std::string>> ret;
+    std::map<Process, std::map<Thread, std::optional<std::string>>> ret;
     std::filesystem::path const proc("/proc");
     for (const auto& entry : std::filesystem::directory_iterator(proc))
     {
@@ -214,7 +215,7 @@ std::map<Process, std::map<Thread, std::string>> get_comms_for_running_threads()
                     continue;
                 }
 
-                std::string name = get_task_comm(process, thread);
+                std::string name = get_task_comm(process, thread).value_or("");
                 Log::trace() << "mapping from /proc/" << process.as_int() << "/" << thread.as_int()
                              << ": " << name;
                 cur_process.emplace(thread, name);

@@ -36,8 +36,7 @@ int main(int argc, const char** argv)
             lo2s::monitor::CpuSetMonitor().run();
             break;
         case lo2s::MonitorType::PROCESS:
-            lo2s::monitor::ProcessMonitor monitor;
-            lo2s::monitor::process_monitor_main(monitor);
+            const lo2s::monitor::ProcessMonitor monitor;
             break;
         }
     }

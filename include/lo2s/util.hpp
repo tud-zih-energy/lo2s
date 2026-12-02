@@ -13,12 +13,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <memory>
-#include <mutex>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -45,32 +43,11 @@ struct MallocDelete
 };
 } // namespace memory
 
-template <typename T>
-class BinaryCache
-{
-public:
-    static BinaryCache& instance()
-    {
-        static BinaryCache l;
-        return l;
-    }
-
-    std::shared_ptr<T> operator[](const std::string& name)
-    {
-        const std::lock_guard<std::mutex> guard(mutex_);
-        return elements_.try_emplace(name, std::make_shared<T>(name)).first->second;
-    }
-
-private:
-    std::unordered_map<std::string, std::shared_ptr<T>> elements_;
-    std::mutex mutex_;
-};
-
 std::size_t get_page_size();
 std::string get_process_exe(Process process);
 std::string get_process_comm(Process process);
 std::vector<std::string> get_thread_cmdline(Thread thread);
-std::string get_task_comm(Process process, Thread thread);
+std::optional<std::string> get_task_comm(Process process, Thread thread);
 
 std::chrono::duration<double> get_cpu_time();
 std::string get_datetime();
@@ -79,10 +56,10 @@ inline std::string scope_get_name(std::variant<Cpu, Thread> scope)
 {
     if (std::holds_alternative<Cpu>(scope))
     {
-        return fmt::format("cpu {}", std::get<Cpu>(scope).as_int());
+        return fmt::format("{}", std::get<Cpu>(scope));
     }
 
-    return fmt::format("thread {}", std::get<Thread>(scope).as_int());
+    return fmt::format("{}", std::get<Thread>(scope));
 }
 
 const struct ::utsname& get_uname();
@@ -100,7 +77,7 @@ T get_sysctl(const std::string& group, const std::string& name)
     return result;
 }
 
-std::map<Process, std::map<Thread, std::string>> get_comms_for_running_threads();
+std::map<Process, std::map<Thread, std::optional<std::string>>> get_comms_for_running_threads();
 
 void try_pin_to_scope(std::variant<Cpu, Thread> scope);
 

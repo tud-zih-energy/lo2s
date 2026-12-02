@@ -5,15 +5,16 @@
 #include <lo2s/process_controller.hpp>
 
 #include <lo2s/error.hpp>
-#include <lo2s/execution_scope_group.hpp>
 #include <lo2s/log.hpp>
 #include <lo2s/monitor/abstract_process_monitor.hpp>
 #include <lo2s/summary.hpp>
+#include <lo2s/trace/thread_handle.hpp>
 #include <lo2s/types/process.hpp>
 #include <lo2s/types/thread.hpp>
 #include <lo2s/util.hpp>
 
 #include <iostream>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -94,10 +95,10 @@ void ptrace_cont(Thread thread, long signum = 0)
 }
 } // namespace
 
-ProcessController::ProcessController(Process child, const std::string& name, bool spawn,
-                                     monitor::AbstractProcessMonitor& monitor)
-: first_child_(child.as_thread()), default_signal_handler(signal(SIGINT, sig_handler)),
-  monitor_(monitor)
+ProcessController::ProcessController(trace::Trace& trace, Process child, const std::string& name,
+                                     bool spawn, monitor::AbstractProcessMonitor& monitor)
+: trace_(trace), first_child_(child.as_thread()),
+  default_signal_handler(signal(SIGINT, sig_handler)), monitor_(monitor)
 {
     if (spawn)
     {
@@ -109,9 +110,7 @@ ProcessController::ProcessController(Process child, const std::string& name, boo
     }
     running = true;
 
-    ThreadGroup::instance().add_process(child);
-
-    monitor_.insert_process(Process::no_parent(), child, name, spawn);
+    monitor_.insert_process(std::nullopt, child, name, spawn);
 
     summary().add_thread();
 }
@@ -155,13 +154,8 @@ void ProcessController::handle_ptrace_event(Thread child, int event)
             std::string const command = get_process_comm(new_process);
             Log::debug() << "New " << new_process << " (" << command << "): forked from " << child;
 
-            // Register the newly created process for monitoring:
-            // (1) Associate a main thread with this process.
-            ThreadGroup::instance().add_process(new_process);
-            // (2) ptrace might report a thread as the parent, find out the real parent process
-            const auto parent = ThreadGroup::instance().get_process(child);
             // (3) Tell the process monitor to watch a new process.
-            monitor_.insert_process(parent, new_process, command);
+            monitor_.insert_process(std::nullopt, new_process, command);
             // (4) Update our summary information.
             summary().add_thread();
         }
@@ -185,14 +179,16 @@ void ProcessController::handle_ptrace_event(Thread child, int event)
 
             // Thread may have been clone from another thread, figure out which
             // process they both belong too.
-            const auto process = ThreadGroup::instance().get_process(child);
-            std::string const command = get_task_comm(process, new_thread);
-            Log::info() << "New " << new_thread << " (" << command << "): cloned from " << child
-                        << " in " << process;
+            const auto process = trace_.thread_registry().emplace(child).process();
 
-            // Register the newly created thread for monitoring:
-            // (1) Keep track of the process the new thread was spawned in.
-            ThreadGroup::instance().add_thread(new_thread, process);
+            std::optional<std::string> command;
+            if (process.has_value())
+            {
+                command = get_task_comm(process.value(), new_thread).value_or("<unknown binary>");
+                Log::info() << "New " << new_thread << " (" << command.value() << "): cloned from "
+                            << child << " in " << process.value();
+            }
+
             // (2) Tell the process monitor to watch the new thread.
             monitor_.insert_thread(process, new_thread, command);
             // (3) Update our summary information.

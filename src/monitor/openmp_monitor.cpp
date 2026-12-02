@@ -44,7 +44,7 @@ void OpenMPMonitor::create_thread_writer(otf2::chrono::time_point tp, uint64_t t
         thread, &trace_.create_local_cctx_tree(trace::SampleKind::OPENMP, Thread(thread)));
 
     local_cctx_trees_.at(thread)->cctx_enter(tp, CCTX_LEVEL_PROCESS,
-                                             CallingContext::process(process_));
+                                             CallingContext::thread(process_.as_thread()));
 }
 
 void OpenMPMonitor::monitor(int fd [[maybe_unused]])

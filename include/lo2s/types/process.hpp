@@ -32,11 +32,6 @@ public:
     {
     }
 
-    static Process no_parent()
-    {
-        return Process(0);
-    }
-
     friend bool operator==(const Process& lhs, const Process& rhs)
     {
         return lhs.pid_ == rhs.pid_;

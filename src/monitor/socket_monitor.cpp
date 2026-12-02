@@ -101,7 +101,7 @@ void SocketMonitor::monitor(int fd)
     msg.msg_control = control_un.control;
     msg.msg_controllen = sizeof(control_un.control);
 
-    RingbufReader rr(config().perf.clockid.value());
+    RingbufReader rr(config().perf.clockid.value_or(CLOCK_MONOTONIC_RAW));
     struct cmsghdr* cmptr = CMSG_FIRSTHDR(&msg);
     cmptr->cmsg_len = CMSG_LEN(sizeof(int));
     cmptr->cmsg_level = SOL_SOCKET;

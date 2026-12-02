@@ -15,9 +15,10 @@
 #include <nitro/log/severity.hpp>
 
 #include <memory>
-#include <stdexcept>
+#include <optional>
 #include <string>
 
+#include <climits>
 #include <cstdint>
 
 #include <elfutils/libdw.h>
@@ -39,7 +40,11 @@ namespace
 struct getfuncs_arg
 {
     Dwarf_Addr addr;
-    std::string name;
+    Dwarf_Die* cudie;
+    const char* name;
+    int lowest_line;
+    int highest_line;
+    std::set<Range> ranges;
 };
 
 /*
@@ -53,14 +58,89 @@ struct getfuncs_arg
 int find_containing_func_for_addr(Dwarf_Die* d, void* arg)
 {
     auto* args = reinterpret_cast<struct getfuncs_arg*>(arg);
+    args->name = nullptr;
 
     if (dwarf_haspc(d, args->addr))
     {
-        const char* name = dwarf_diename(d);
-        if (name != nullptr)
+
+        int lowest_line = INT_MAX;
+        int highest_line = INT_MIN;
+
+        std::set<Range> ranges;
+
+        /* We found the correct function for the PC.
+         * We want to coalesce all occurences of a function into one, so find out the PC range of
+         * that function.
+         *
+         * Note that the PC range can (and will be in practice) non-contiguous for optimization
+         * reasons.
+         *
+         * dwarf_ranges gives us all of the ranges
+         */
+        ptrdiff_t offset = 0;
+        Dwarf_Addr basep = 0;
+        Dwarf_Addr endp = 0;
+        Dwarf_Addr startp = 0;
+
+        while ((offset = dwarf_ranges(d, offset, &basep, &startp, &endp)) > 0)
         {
-            args->name = name;
+            ranges.emplace(Address(startp), Address(endp));
         }
+        /*
+         * We want our OTF2 regions to display the correct line range for a function.
+         *
+         * 1. Get the list of all defined source lines of the compile unit (CU) DIE.
+         * Lines are associated with CU, so getting lines for a function directly does not
+         * work.
+         */
+        size_t size = 0;
+        if (dwfl_getsrclines(args->cudie, &size) == 0)
+        {
+            for (size_t i = 0; i < size; i++)
+            {
+                auto* dline = dwfl_onesrcline(args->cudie, i);
+                int line = 0;
+                int col = 0;
+                Dwarf_Addr addr = 0;
+                dwfl_lineinfo(dline, &addr, &line, &col, nullptr, nullptr);
+
+                /*
+                 * For every line in the DWARF information, check if it is in the range of
+                 * PCs for that function. If it is and its line number is smaller than the
+                 * currently known lowest line of the function or highest line of the
+                 * function, update it.
+                 *
+                 * Is this correct? Most certainly not. I don't think that DWARF per-se
+                 * guarantees any kind of continuity or what not.
+                 *
+                 * But if provides acceptable results, in that in tests it matches the
+                 * actual lines of the function.
+                 *
+                 * Also in practice lines seem to be always ordered smallest PC (and line)
+                 * to highest PC and line, but I do not want to tempt fate for a miniscule
+                 * optimization.
+                 */
+                for (const auto& range : ranges)
+                {
+                    if (Range(Address(addr)).in(range))
+                    {
+                        lowest_line = std::min(line, lowest_line);
+                        highest_line = std::max(line, highest_line);
+                    }
+                }
+            }
+        }
+
+        if (ranges.empty() || ranges.count(Range(Address(args->addr))) == 0)
+        {
+            ranges.emplace(Address(args->addr));
+        }
+
+        args->lowest_line = lowest_line == INT_MAX ? 1 : lowest_line;
+        args->highest_line = highest_line < lowest_line ? lowest_line : highest_line;
+        args->ranges = std::move(ranges);
+        args->name = dwarf_diename(d);
+
         return DWARF_CB_ABORT;
     }
 
@@ -122,31 +202,37 @@ int dwfl_dummy_find_debuginfo(Dwfl_Module* /*unused*/, void** /*unused*/, const 
 }
 } // namespace
 
-DwarfFunctionResolver::DwarfFunctionResolver(const std::string& name) : FunctionResolver(name)
+/*
+ * Non-throw constructor
+ */
+std::optional<DwarfFunctionResolver> DwarfFunctionResolver::create(const std::string& name) noexcept
 {
+    DwarfFunctionResolver dr;
+
+    dr.cb_ = std::make_unique<Dwfl_Callbacks>();
     if (config().dwarf.usage == DwarfUsage::NONE)
     {
-        cb.find_debuginfo = dwfl_dummy_find_debuginfo;
+        dr.cb_->find_debuginfo = dwfl_dummy_find_debuginfo;
     }
     else
     {
-        cb.find_debuginfo = standard_find_debuginfo_wrapper;
+        dr.cb_->find_debuginfo = standard_find_debuginfo_wrapper;
     }
 
-    cb.debuginfo_path = nullptr;
-    cb.find_elf = dwfl_linux_proc_find_elf;
-    cb.section_address = dwfl_offline_section_address;
+    dr.cb_->debuginfo_path = nullptr;
+    dr.cb_->find_elf = dwfl_linux_proc_find_elf;
+    dr.cb_->section_address = dwfl_offline_section_address;
 
-    dwfl_ = dwfl_begin(&cb);
+    dr.dwfl_ = dwfl_begin(dr.cb_.get());
 
-    if (dwfl_ == nullptr)
+    if (dr.dwfl_ == nullptr)
     {
         Log::error() << "Could not open dwfl session: " << dwfl_errmsg(dwfl_errno());
-        throw std::runtime_error(dwfl_errmsg(dwfl_errno()));
+        return std::nullopt;
     }
 
 #ifdef HAVE_DEBUGINFOD
-    debuginfod_client* debug_c = dwfl_get_debuginfod_client(dwfl_);
+    debuginfod_client* debug_c = dwfl_get_debuginfod_client(dr.dwfl_);
 
     if (logging::get_min_severity_level() <= nitro::log::severity_level::info &&
         isatty(STDERR_FILENO) && debug_c != nullptr)
@@ -163,15 +249,17 @@ DwarfFunctionResolver::DwarfFunctionResolver(const std::string& name) : Function
     }
 #endif
 
-    dwfl_report_begin(dwfl_);
+    dwfl_report_begin(dr.dwfl_);
 
     // Open the object file in the current dwfl session
-    mod_ = dwfl_report_elf(dwfl_, name.c_str(), name.c_str(), -1, 0, false);
-    if (mod_ == nullptr)
+    dr.mod_ = dwfl_report_elf(dr.dwfl_, name.c_str(), name.c_str(), -1, 0, false);
+    if (dr.mod_ == nullptr)
     {
-        throw std::runtime_error(dwfl_errmsg(dwfl_errno()));
+        return std::nullopt;
     }
-    dwfl_report_end(dwfl_, nullptr, nullptr);
+    dwfl_report_end(dr.dwfl_, nullptr, nullptr);
+
+    return dr;
 }
 
 DwarfFunctionResolver::~DwarfFunctionResolver()
@@ -183,7 +271,7 @@ LineInfo DwarfFunctionResolver::lookup_line_info(Address addr, uint64_t offset)
 {
     if (cache_.count(Range(addr)))
     {
-        return cache_.at(Range(addr));
+        return cache_.at(Range(addr)).to_lineinfo(addr);
     }
 
     // Get the name of the current module (e.g. "libfoo.so")
@@ -198,44 +286,54 @@ LineInfo DwarfFunctionResolver::lookup_line_info(Address addr, uint64_t offset)
         addr = Address(addr.value() - offset);
         Log::trace() << "Dynamic object, adjusting address to: " << addr;
     }
+
     if (config().dwarf.usage != DwarfUsage::NONE)
     {
-        Dwarf_Die* cudie = nullptr;
-        Dwarf_Addr bias = 0;
+        Log::trace() << "Trying to resolve " << addr << " in " << module_name << " using DWARF";
 
         /*
          * On the top level DWARF debug information consists of DIE entries for
-         * the different compilation units. Iterate over the lot of them and check
+         * the different compilation units (CU). Iterate over the lot of them and check
          * if they contain the instruction pointer we are searching for
          */
-
-        Log::trace() << "Trying to resolve using DWARF";
+        Dwarf_Die* cudie = nullptr;
+        Dwarf_Addr bias = 0;
         while ((cudie = dwfl_module_nextcu(mod_, cudie, &bias)) != nullptr)
         {
             if (dwarf_haspc(cudie, addr.value()))
             {
-                // Get line info and src file information ( e.g. "foo.c:42")
-                Dwarf_Line* line = dwarf_getsrc_die(cudie, addr.value());
-                int lineno = 0;
-                dwarf_lineno(line, &lineno);
-                const char* srcname = dwarf_linesrc(line, nullptr, nullptr);
 
                 struct getfuncs_arg arg;
                 arg.addr = addr.value();
                 arg.name = "";
+                arg.cudie = cudie;
 
                 // Iterate over all function DIEs in the Compilation Unit DIE, trying to find the
                 // one that contains addr.
                 dwarf_getfuncs(cudie, find_containing_func_for_addr, &arg, 0);
 
-                if (!arg.name.empty())
+                if (arg.name != nullptr)
                 {
                     Log::trace() << "Resolved with DWARF" << addr << " in " << module_name << " as "
-                                 << arg.name.c_str();
-                    return cache_
-                        .emplace(addr, LineInfo::for_function(srcname, arg.name.c_str(), lineno,
-                                                              module_name))
-                        .first->second;
+                                 << arg.name;
+
+                    Dwarf_Line* line = dwarf_getsrc_die(cudie, addr.value());
+                    const char* srcname = dwarf_linesrc(line, nullptr, nullptr);
+
+                    for (const auto& range : arg.ranges)
+                    {
+                        cache_.emplace(range, FunctionCache{
+                                                  CachedType::DWARF,
+                                                  srcname,
+                                                  module_name,
+                                                  cudie,
+                                                  arg.name,
+                                                  arg.lowest_line,
+                                                  arg.highest_line,
+                                              });
+                    }
+
+                    return cache_.at(Range(addr)).to_lineinfo(addr);
                 }
             }
         }
@@ -252,19 +350,27 @@ LineInfo DwarfFunctionResolver::lookup_line_info(Address addr, uint64_t offset)
         const char* name =
             dwfl_module_getsym_info(mod_, i, &sym, &sym_addr, nullptr, nullptr, &bias);
 
-        Log::trace() << Address(sym_addr) << "::" << Address(sym_addr + sym.st_size) << " "
-                     << module_name << " " << name;
-
         if (addr.value() >= sym_addr && addr.value() < (sym_addr + sym.st_size))
         {
-            Log::trace() << "Resolved with symtab to: " << name;
+            Log::trace() << "Resolved " << addr << " in " << module_name
+                         << " with symtab to: " << name;
+
             return cache_
                 .emplace(Range(Address(sym_addr - bias), Address(sym_addr + sym.st_size - bias)),
-                         LineInfo::for_function(module_name, name, 1, module_name))
-                .first->second;
+                         FunctionCache{
+                             CachedType::SYMBOL,
+                             module_name,
+                             module_name,
+                             nullptr,
+                             name,
+                             1,
+                             1,
+                         })
+                .first->second.to_lineinfo(addr);
         }
     }
+
     Log::trace() << "No symbol found for: " << addr << " in " << module_name;
-    return cache_.emplace(addr, LineInfo::for_binary(module_name)).first->second;
+    return LineInfo::for_binary(module_name);
 }
 } // namespace lo2s

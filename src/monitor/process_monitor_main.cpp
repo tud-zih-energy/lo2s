@@ -226,7 +226,7 @@ std::vector<char*> to_vector_of_c_str(const std::vector<std::string>& vec)
 }
 } // namespace
 
-void process_monitor_main(AbstractProcessMonitor& monitor)
+void process_monitor_main(trace::Trace& trace, AbstractProcessMonitor& monitor)
 {
 
     auto process = config().general.process;
@@ -270,7 +270,7 @@ void process_monitor_main(AbstractProcessMonitor& monitor)
             proc_name = get_process_comm(process);
         }
 
-        ProcessController controller(process, proc_name, spawn, monitor);
+        ProcessController controller(trace, process, proc_name, spawn, monitor);
         controller.run();
 }
 } // namespace lo2s::monitor

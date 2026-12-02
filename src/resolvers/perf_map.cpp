@@ -17,7 +17,7 @@
 
 namespace lo2s
 {
-PerfMap::PerfMap(Process process) : FunctionResolver(fmt::format("JIT functions for {}", process))
+PerfMap::PerfMap(Process process) : name_(fmt::format("JIT functions for {}", process))
 {
     std::ifstream perf_map_file(fmt::format("/tmp/perf-{}.map", process.as_int()));
 
@@ -60,18 +60,20 @@ PerfMap::PerfMap(Process process) : FunctionResolver(fmt::format("JIT functions 
                 {
                     std::string const dso = python_match[2];
                     std::string const function = python_match[1];
-                    info = LineInfo::for_function("<unknown file>", function.c_str(), 0, dso);
+                    info = LineInfo::for_function("<unknown file>", function.c_str(), 0, 0, 0, dso);
                 }
                 else
                 {
                     std::string const function = python_match[1];
                     std::string const filename = python_match[2];
-                    info = LineInfo::for_function(filename.c_str(), function.c_str(), 0, filename);
+                    info = LineInfo::for_function(filename.c_str(), function.c_str(), 0, 0, 0,
+                                                  filename);
                 }
             }
             else
             {
-                info = LineInfo::for_function("<unknown file>", symbol_string.c_str(), 0, "<jit>");
+                info = LineInfo::for_function("<unknown file>", symbol_string.c_str(), 0, 0, 0,
+                                              "<jit>");
             }
 
             entries_.emplace(Range(start, end), info);
